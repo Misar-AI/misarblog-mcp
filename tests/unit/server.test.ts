@@ -77,11 +77,12 @@ describe("prompts", () => {
     }
   });
 
-  it("only references tools that actually exist", () => {
+  it("only references tools that actually exist", async () => {
     // A prompt naming a renamed or dropped tool sends the agent chasing nothing.
     const known = new Set(describeServer({ includeLocalTools: true }).tools.map((t) => t.name));
     for (const prompt of PROMPTS) {
-      const body = prompt.build({});
+      // `build` may be async — a single-shot prompt gathers its context first.
+      const body = await prompt.build({});
       for (const match of body.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b/g)) {
         const word = match[1]!;
         // Only check words that look like tool calls, i.e. followed by "(" or
@@ -95,14 +96,48 @@ describe("prompts", () => {
     }
   });
 
-  it("builds a usable body when no arguments are supplied", () => {
+  it("builds a usable body when no arguments are supplied", async () => {
     for (const prompt of PROMPTS) {
-      expect(getPrompt(prompt.name)!.messages[0]!.content.text.length).toBeGreaterThan(80);
+      const built = await getPrompt(prompt.name);
+      expect(built!.messages[0]!.content.text.length).toBeGreaterThan(80);
     }
   });
 
-  it("returns null for an unknown prompt", () => {
-    expect(getPrompt("nope")).toBeNull();
+  it("returns null for an unknown prompt", async () => {
+    expect(await getPrompt("nope")).toBeNull();
+  });
+
+  // ── the single-shot article prompt ────────────────────────────────────────
+  //
+  // The ordinary `draft_article` prompt tells the calling model to call
+  // list_my_articles, research_topic and search_articles BEFORE it writes —
+  // three provider round trips before a word of the article exists. The
+  // single-shot prompt gathers the same context server-side over REST (no
+  // model call) and asks for the whole article package in one reply.
+  it("offers a one-shot article prompt that gathers its context server-side", async () => {
+    const names = listPrompts().map((p) => p.name);
+    expect(names).toContain("draft_article_one_shot");
+
+    const body = (await getPrompt("draft_article_one_shot", { topic: "cold starts" }))!
+      .messages[0]!.content.text;
+
+    // The context is IN the prompt, so the model is told not to fetch it.
+    expect(body).toMatch(/do NOT call list_my_articles/i);
+    // One answer, the whole package.
+    for (const field of ["TITLE:", "META_DESCRIPTION:", "SLUG:", "EXCERPT:", "TAGS:", "BODY:"]) {
+      expect(body).toContain(field);
+    }
+    // The approval gate stays: a draft is not published without a say-so.
+    expect(body).toMatch(/WAIT for my approval/i);
+    expect(body).toMatch(/never publish_article/i);
+  });
+
+  it("does not pretend to have read a blog it has no credential for", async () => {
+    const body = (await getPrompt("draft_article_one_shot", { topic: "cold starts" }))!
+      .messages[0]!.content.text;
+    // With no credential in the session the context says so plainly, rather
+    // than inventing a list of the caller's articles.
+    expect(body).toMatch(/could not be read|no credential/i);
   });
 });
 

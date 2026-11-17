@@ -10,6 +10,10 @@
  * `src/tools/`.
  */
 
+import { apiFetch } from "./lib/api-client.js";
+import { currentContext } from "./lib/context.js";
+import { tryGetApiKey } from "./lib/auth.js";
+
 export interface PromptArgument {
   name: string;
   description: string;
@@ -20,7 +24,99 @@ export interface PromptDefinition {
   name: string;
   description: string;
   arguments: PromptArgument[];
-  build: (args: Record<string, string>) => string;
+  /**
+   * Build the prompt text.
+   *
+   * MAY BE ASYNC: a single-shot prompt fetches the context it needs from the
+   * blog API first (recent titles, a duplicate check) so the calling model
+   * does not have to spend a round trip on tool calls to obtain it. Those are
+   * REST reads against the caller's own blog — not model calls — so the
+   * context costs no quota. See `draft_article_one_shot`.
+   */
+  build: (args: Record<string, string>) => string | Promise<string>;
+}
+
+/** The sliver of an article the context gather needs. */
+interface ArticleSummary {
+  title?: string;
+  slug?: string;
+  excerpt?: string;
+  tags?: string[];
+}
+
+/**
+ * Gather the context a single-shot article draft needs — in the caller's own
+ * credentials, over REST, with NO model call.
+ *
+ * This is the trade the single-shot prompt makes. The ordinary
+ * `draft_article` prompt tells the calling model to call `list_my_articles`,
+ * `research_topic` and `search_articles` first, and each of those is a round
+ * trip through the client's model — three provider requests before a word of
+ * the article is written, each spending a slice of an RPM/RPS/RPD budget that
+ * cannot be replenished.
+ *
+ * Fetching the same two lists server-side costs two REST reads against the
+ * blog itself. The context reaches the model inside the ONE request that
+ * writes the article, so the article costs one request instead of four.
+ *
+ * A failure here is NOT fatal: the draft still gets written, and the prompt
+ * says plainly that the context was unavailable so the model does not invent
+ * a list of the caller's articles.
+ */
+async function gatherArticleContext(topic: string): Promise<string> {
+  const parts: string[] = [];
+
+  // No credential, no fetch. `getApiKey()` throws when there is none, and a
+  // prompt must not turn a missing key into a network attempt — nor into a
+  // prompt that pretends it read the caller's articles.
+  const hasCredential =
+    currentContext() !== null ||
+    Boolean(process.env.MISARBLOG_API_KEY?.trim()) ||
+    tryGetApiKey() !== null;
+  if (!hasCredential) {
+    return (
+      "[Your recent published titles could not be read — there is no blog credential in this session. " +
+      "Write in a neutral house voice, and do not claim to know the caller's titles or to have checked for duplicates.]"
+    );
+  }
+
+  try {
+    const recent = await apiFetch<{ articles?: ArticleSummary[] }>(
+      "/articles?status=published&limit=5",
+    );
+    const titles = (recent.articles ?? [])
+      .map((a) => `- ${a.title ?? "(untitled)"}`)
+      .join("\n");
+    parts.push(
+      "[Your recent published titles — match this voice, do not repeat these topics]\n" +
+        (titles || "(none found)"),
+    );
+  } catch {
+    parts.push(
+      "[Your recent published titles could not be read — write in a neutral house voice, and do not claim to know their titles.]",
+    );
+  }
+
+  if (topic) {
+    try {
+      const near = await apiFetch<{ articles?: ArticleSummary[] }>(
+        `/articles?q=${encodeURIComponent(topic.slice(0, 120))}&limit=5`,
+      );
+      const list = (near.articles ?? [])
+        .map((a) => `- ${a.title ?? "(untitled)"}`)
+        .join("\n");
+      parts.push(
+        "[Published articles matching this topic — do not duplicate them]\n" +
+          (list || "(none found)"),
+      );
+    } catch {
+      parts.push(
+        "[The duplicate check could not be run — write the topic as if it were new, and do not claim to have checked.]",
+      );
+    }
+  }
+
+  return parts.join("\n\n");
 }
 
 export const PROMPTS: PromptDefinition[] = [
@@ -45,6 +141,51 @@ export const PROMPTS: PromptDefinition[] = [
       "Format as Markdown with ## headings and short paragraphs, opening with a meta description.\n\n" +
       "Then show me the draft and WAIT for approval. Only after I approve, call create_draft — " +
       "never publish_article without me explicitly asking to publish.",
+  },
+  {
+    name: "draft_article_one_shot",
+    description:
+      "Write a complete article package in ONE reply — title, meta description, slug, excerpt, tags and body — with the context already gathered for you.",
+    arguments: [
+      { name: "topic", description: "Topic, title idea, or detailed outline", required: true },
+      {
+        name: "tone",
+        description: "professional | conversational | technical | beginner-friendly",
+        required: false,
+      },
+      { name: "word_count", description: "Target word count (default 800)", required: false },
+    ],
+    build: async (a) => {
+      // The context this prompt needs is fetched HERE, from the blog API, in
+      // the caller's own credentials — two REST reads, no model call. That is
+      // the whole point of this prompt: the calling model does NOT spend
+      // round trips on list_my_articles / search_articles / research_topic to
+      // obtain what it needs. Those are provider requests, and the free-tier
+      // quotas they spend (RPM/RPS/RPD) are the scarce resource.
+      const topic = (a.topic || "").trim();
+      const context = await gatherArticleContext(topic);
+      return (
+        `Write one complete article about: "${topic}".\n\n` +
+        `${context}\n\n` +
+        "Answer ONCE, with the complete article package in this exact shape:\n\n" +
+        "TITLE: <the title>\n" +
+        "META_DESCRIPTION: <one sentence, <= 160 characters>\n" +
+        "SLUG: <url-slug>\n" +
+        "EXCERPT: <one or two sentences>\n" +
+        "TAGS: <comma-separated, 3-5>\n" +
+        "BODY:\n<the complete article in Markdown, ## headings, short paragraphs>\n\n" +
+        "Rules:\n" +
+        "1. Do NOT call list_my_articles, search_articles or research_topic — the context " +
+        "you need is in this message already, and each call is another request.\n" +
+        "2. Do NOT split the article across several replies. One reply, the whole article.\n" +
+        "3. If the context shows this topic is already covered, say so in ONE line at the top " +
+        "and propose the angle that is genuinely different — then write it anyway.\n" +
+        `4. Length: about ${a.word_count || "800"} words, tone ${a.tone || "conversational"}.\n` +
+        "5. Show me the package and WAIT for my approval. Only after I approve, call " +
+        "create_draft with the title, slug, excerpt, tags and body above — never " +
+        "publish_article without me explicitly asking to publish."
+      );
+    },
   },
   {
     name: "improve_seo",
@@ -170,13 +311,16 @@ export function listPrompts() {
   }));
 }
 
-export function getPrompt(name: string, args: Record<string, string> = {}) {
+export async function getPrompt(name: string, args: Record<string, string> = {}) {
   const prompt = BY_NAME.get(name);
   if (!prompt) return null;
+  // `build` may be async — a single-shot prompt fetches the context it needs
+  // from the blog API first.
+  const text = await prompt.build(args);
   return {
     description: prompt.description,
     messages: [
-      { role: "user" as const, content: { type: "text" as const, text: prompt.build(args) } },
+      { role: "user" as const, content: { type: "text" as const, text } },
     ],
   };
 }

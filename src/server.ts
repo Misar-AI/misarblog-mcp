@@ -150,13 +150,15 @@ function registerPrompts(server: McpServer): void {
       argsShape[arg.name] = arg.required ? base : base.optional();
     }
 
-    server.prompt(prompt.name, prompt.description, argsShape, (args) => ({
+    server.prompt(prompt.name, prompt.description, argsShape, async (args) => ({
       messages: [
         {
           role: "user" as const,
           content: {
             type: "text" as const,
-            text: prompt.build((args ?? {}) as Record<string, string>),
+            // `build` may be async — a single-shot prompt fetches the context
+            // it needs from the blog API before the text is composed.
+            text: await prompt.build((args ?? {}) as Record<string, string>),
           },
         },
       ],
