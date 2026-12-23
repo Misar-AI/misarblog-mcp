@@ -66,8 +66,14 @@ Two options — no copy-paste needed for the first:
 
 1. **Browser login.** Start the server with no key and run the `login` tool.
    It opens the Misar.Blog consent screen, you review the requested
-   permissions, and the key is delivered straight back and saved to
-   `~/.misarblog/config.json`.
+   permissions and click **Authorize**. Your browser then posts the new key
+   to the listener `login` started on `http://127.0.0.1:{9001-9099}/token`,
+   which saves it to `~/.misarblog/config.json`. The Misar.Blog server never
+   connects to your machine.
+   - Your browser may ask permission to reach a local address (Chrome's
+     Local Network Access prompt). Allow it, or the key cannot reach the client.
+   - If the page says the client did not answer, `login` had stopped waiting
+     (it waits 120 seconds). Re-run `login` and approve again.
 2. **API key.** Create one at https://www.misar.blog/dashboard/settings/api-keys and set `MISARBLOG_API_KEY`.
 
 Self-hosted instances: set `MISARBLOG_BASE_URL`.
