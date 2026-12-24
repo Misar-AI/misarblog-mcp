@@ -5,6 +5,8 @@
 [![npm](https://img.shields.io/npm/v/@misarblog/mcp)](https://www.npmjs.com/package/@misarblog/mcp)
 [![smithery](https://img.shields.io/badge/smithery-misar%2Fmisarblog--mcp-blue)](https://smithery.ai/server/misar/misarblog-mcp)
 [![license](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-misar-ai-misarblog-mcp-8a02e6c3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-misar-ai-misarblog-mcp-8a02e6c3)
+
 
 **31 tools · 8 prompts · 5 resources · 6 agent skills**
 
